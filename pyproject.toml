@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "paper-check"
-version = "0.1.0"
-description = "Pre-submission checks for research manuscripts: verify DOIs against Crossref, and ensure every Table/Figure in the compiled PDF is captioned, cited, and searchable."
+version = "0.2.0"
+description = "Deterministic pre-submission checks for research manuscripts: verify DOIs (Crossref + doiRA/DataCite), audit PDF float searchability, and validate LaTeX citation/float ordering."
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }

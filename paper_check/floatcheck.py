@@ -49,15 +49,37 @@ KIND_SPEC: Dict[str, Dict[str, str]] = {
     },
 }
 
-# Match ASCII hyphen, soft hyphen (U+00AD), and Unicode hyphen (U+2010).
-_HYPHEN_LINEBREAK = re.compile(r"(\w)[-\u00ad\u2010]\s*\n\s*(\w)")
+# Match ASCII hyphen, soft hyphen (U+00AD), and Unicode hyphen (U+2010)
+# across a single line break only (never across blank lines / page boundaries).
+_HYPHEN_LINEBREAK = re.compile(r"(\w)[-\u00ad\u2010][ \t]*\n[ \t]*(\w)")
+
+# Include T1-fontenc pdflatex en-dash (\x15) and em-dash (\x16) control codes
+# that pypdf emits when extracting Computer Modern / EC fonts.
+_DASH_CLASS = r"[-–—\x15\x16]"
+
+_ROMAN_MAP: Dict[str, int] = {
+    "I": 1, "II": 2, "III": 3, "IV": 4, "V": 5,
+    "VI": 6, "VII": 7, "VIII": 8, "IX": 9, "X": 10,
+    "XI": 11, "XII": 12, "XIII": 13, "XIV": 14, "XV": 15,
+    "XVI": 16, "XVII": 17, "XVIII": 18, "XIX": 19, "XX": 20,
+}
+_ROMAN_PAT = r"(?:XX|XIX|XVIII|XVII|XVI|XV|XIV|XIII|XII|XI|X|IX|VIII|VII|VI|V|IV|III|II|I)"
+_NUM_TOKEN = rf"(?:\d+|{_ROMAN_PAT})"
 
 _PLURAL_LIST_TAIL = (
-    r"((?:\d+[a-zA-Z]?(?:\s*(?:[-–—]|to)\s*\d+[a-zA-Z]?)?)"
+    rf"((?:{_NUM_TOKEN}[a-zA-Z]?(?:\s*(?:{_DASH_CLASS}|to)\s*{_NUM_TOKEN}[a-zA-Z]?)?)"
     r"(?:\s*(?:,\s*(?:and\s+)?|and\s+|&\s*)"
-    r"\d+[a-zA-Z]?(?:\s*(?:[-–—]|to)\s*\d+[a-zA-Z]?)?)*)"
+    rf"{_NUM_TOKEN}[a-zA-Z]?(?:\s*(?:{_DASH_CLASS}|to)\s*{_NUM_TOKEN}[a-zA-Z]?)?)*)"
 )
-_RANGE_ITEM_RE = re.compile(r"(\d+)[a-zA-Z]?(?:\s*(?:[-–—]|to)\s*(\d+)[a-zA-Z]?)?")
+_RANGE_ITEM_RE = re.compile(
+    rf"({_NUM_TOKEN})(?:[a-z](?![a-z]))?(?:\s*(?:{_DASH_CLASS}|to)\s*({_NUM_TOKEN})(?:[a-z](?![a-z]))?)?"
+)
+
+
+def _parse_float_num(tok: str) -> int:
+    if tok.isdigit():
+        return int(tok)
+    return _ROMAN_MAP[tok]
 
 
 def stitch_hyphens(text: str) -> str:
@@ -66,13 +88,13 @@ def stitch_hyphens(text: str) -> str:
 
 
 def _expand_number_list(expr: str) -> List[int]:
-    """Expand a plural float list like ``'1, 2, and 4-6'`` -> ``[1, 2, 4, 5, 6]``."""
+    """Expand a plural float list like ``'1, 2, and 4-6'`` or ``'I-III'``."""
     nums: List[int] = []
     for m in _RANGE_ITEM_RE.finditer(expr):
-        start = int(m.group(1))
+        start = _parse_float_num(m.group(1))
         end_s = m.group(2)
         if end_s is not None:
-            end = int(end_s)
+            end = _parse_float_num(end_s)
             if start <= end and (end - start) <= 20:
                 nums.extend(range(start, end + 1))
             else:
@@ -86,7 +108,7 @@ def _count_callouts(text: str, singular_pat: re.Pattern, plural_pat: re.Pattern)
     """Count singular and plural/range float mentions per float number."""
     counts: Dict[int, int] = {}
     for m in singular_pat.finditer(text):
-        n = int(m.group(1))
+        n = _parse_float_num(m.group(1))
         counts[n] = counts.get(n, 0) + 1
     for m in plural_pat.finditer(text):
         for n in _expand_number_list(m.group(1)):
@@ -98,7 +120,7 @@ def _same_line_numbers(line: str, singular_line_pat: re.Pattern, plural_line_pat
     """Return float numbers appearing intact within a single raw line."""
     found: Set[int] = set()
     for m in singular_line_pat.finditer(line):
-        found.add(int(m.group(1)))
+        found.add(_parse_float_num(m.group(1)))
     for m in plural_line_pat.finditer(line):
         found.update(_expand_number_list(m.group(1)))
     return found
@@ -120,15 +142,16 @@ def analyze_text(raw_text: str, kinds: List[str]) -> Dict[str, Any]:
         plural = spec["plural"]
 
         # A caption is a line starting with e.g. "Table 2:", "Fig. 2.",
-        # "Table 2 —", or a standalone "Table 2" header line (delimiter
-        # required when text follows so body sentences like "Figure 1 shows ..."
-        # are not mistaken for captions).
+        # "Table 2 —", "TABLE I", or a standalone "Table 2" header line.
+        # Roman numerals are matched case-sensitively (uppercase only) so words
+        # like "Table in" are never mistaken for "Table I".
+        num_pat = rf"(\d+|(?-i:{_ROMAN_PAT})\b)"
         caption_line_re = re.compile(
-            rf"^{singular}\s*(\d+)\s*(?:[:.\u2014\u2013\-|](?:\s|$)|$)", re.I
+            rf"^{singular}\s*{num_pat}\s*(?:[:.\u2014\u2013\-|](?:\s|$)|$)", re.I
         )
-        singular_any_re = re.compile(rf"\b{singular}\s*(\d+)(?!\d)", re.I)
+        singular_any_re = re.compile(rf"\b{singular}\s*{num_pat}(?!\d)", re.I)
         plural_any_re = re.compile(rf"\b{plural}\s+{_PLURAL_LIST_TAIL}", re.I)
-        singular_same_line_re = re.compile(rf"\b{singular}[ \t]*(\d+)(?!\d)", re.I)
+        singular_same_line_re = re.compile(rf"\b{singular}[ \t]*{num_pat}(?!\d)", re.I)
         plural_same_line_re = re.compile(
             rf"\b{plural}[ \t]+{_PLURAL_LIST_TAIL.replace(r'\s*', r'[ \t]*').replace(r'\s+', r'[ \t]+')}",
             re.I,
@@ -139,7 +162,7 @@ def analyze_text(raw_text: str, kinds: List[str]) -> Dict[str, Any]:
         for ln in stitched_lines:
             m = caption_line_re.match(ln)
             if m:
-                num = int(m.group(1))
+                num = _parse_float_num(m.group(1))
                 caption_counts[num] = caption_counts.get(num, 0) + 1
             else:
                 stitched_body_lines.append(ln)
@@ -259,7 +282,7 @@ def analyze_text(raw_text: str, kinds: List[str]) -> Dict[str, Any]:
 
 def check_pdf(path: str, kinds: List[str]) -> Dict[str, Any]:
     reader = PdfReader(path)
-    raw_text = "\n".join(
+    raw_text = "\n\n".join(
         (page.extract_text() or "") for page in reader.pages
     )
     report = analyze_text(raw_text, kinds)

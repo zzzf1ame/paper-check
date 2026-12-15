@@ -13,7 +13,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
+from paper_check.audit import run_audit  # noqa: E402
 from paper_check.floatcheck import analyze_text, stitch_hyphens  # noqa: E402
+from paper_check.texcheck import check_tex  # noqa: E402
 from paper_check.refcheck import (  # noqa: E402
     check_references,
     collect_from_bib,
@@ -145,6 +147,8 @@ edge_text = (
     "Table 4\n"
     "Standalone caption header above; see Table\n"
     "4 for ablation.\n"
+    "TABLE V\n"
+    "Roman-numeral IEEE style caption; see Table V and Tables 1\x153.\n"
 )
 edge_rep = analyze_text(edge_text, ["Table", "Figure"])
 edge_map = {(i["kind"], i["number"]): i for i in edge_rep["items"]}
@@ -152,12 +156,14 @@ check("Fig. 1 caption + callout PASS",
       edge_map[("Figure", 1)]["status"] == "PASS", str(edge_map[("Figure", 1)]))
 check("Figure 2a subfigure callout PASS",
       edge_map[("Figure", 2)]["status"] == "PASS", str(edge_map[("Figure", 2)]))
-check("Tables 1-3 range callout PASS for all 3",
+check("Tables 1-3 range callout (including T1 \\x15 en-dash) PASS for all 3",
       all(edge_map[("Table", k)]["status"] == "PASS" for k in (1, 2, 3)),
       str([edge_map[("Table", k)] for k in (1, 2, 3)]))
 check("Table 4 standalone caption + newline break -> WARN (not hyphen FAIL)",
       edge_map[("Table", 4)]["status"] == "WARN" and not edge_map[("Table", 4)]["hyphen_broken"],
       str(edge_map[("Table", 4)]))
+check("TABLE V IEEE Roman numeral caption + callout PASS",
+      edge_map[("Table", 5)]["status"] == "PASS", str(edge_map[("Table", 5)]))
 
 # ----------------------------------------------------------------------
 # floatcheck end-to-end (offline, requires pypdf)
@@ -190,6 +196,56 @@ check("Algorithm 1 PASS", alg1 and alg1["status"] == "PASS", str(alg1))
 gap = [i for i in report["items"] if i["number"] is None and i["kind"] == "Figure"]
 check("Figure numbering gap flagged (missing 2)",
       gap and "2" in gap[0]["detail"], str(gap))
+
+# ----------------------------------------------------------------------
+# texcheck and unified audit (offline)
+# ----------------------------------------------------------------------
+import tempfile  # noqa: E402
+
+with tempfile.TemporaryDirectory() as td:
+    sub_tex = os.path.join(td, "sec.tex")
+    main_tex = os.path.join(td, "main.tex")
+    refs_bib = os.path.join(td, "refs.bib")
+    with open(sub_tex, "w", encoding="utf-8") as fh:
+        fh.write(
+            "See \\parencite{ok_key} and \\cite{missing_key} and literal [12].\n"
+            "Refer to \\cref{fig:b,fig:a} and Table~\\ref{tab:1}.\n"
+            "\\begin{figure}\\caption{A}\\label{fig:a}\\end{figure}\n"
+            "\\begin{figure}\\caption{B}\\label{fig:b}\\end{figure}\n"
+            "\\begin{table}\\caption{T1}\\label{tab:1}\\end{table}\n"
+        )
+    with open(main_tex, "w", encoding="utf-8") as fh:
+        fh.write("\\begin{document}\n\\input{sec}\n\\end{document}\n")
+    with open(refs_bib, "w", encoding="utf-8") as fh:
+        fh.write("@string{conf={ICML}}\n@article{ok_key,title={OK}}\n@article{unused_key,title={U}}\n")
+
+    t_rep = check_tex([main_tex], [refs_bib])
+    check("texcheck finds undefined, unused, literal, and same-kind float conflict",
+          t_rep["undefined_keys"] == ["missing_key"]
+          and t_rep["unused_keys"] == ["unused_key"]
+          and len(t_rep["literal_citations"]) == 1
+          and len(t_rep["float_conflicts"]) == 1
+          and t_rep["fail"] == 3 and t_rep["warn"] == 1,
+          str(t_rep))
+
+    a_rep = run_audit(pdf_path=SAMPLE_PDF, tex_files=[main_tex], bib_files=[refs_bib], skip_network=True)
+    check("unified audit aggregates floatcheck + texcheck offline",
+          a_rep["overall"] == "FAIL"
+          and "floatcheck" in a_rep["gates"]
+          and "texcheck" in a_rep["gates"]
+          and a_rep["fail"] == a_rep["gates"]["floatcheck"]["fail"] + a_rep["gates"]["texcheck"]["fail"],
+          str({k: a_rep[k] for k in ("overall", "fail", "warn")}))
+
+    # Cross-page hyphenated word before a top float must NOT stitch into 'foTable 1:'
+    cross_page_txt = (
+        "Summary appears in Table 1 and spans five fo-\n\n"
+        "Table 1: Code metadata.\n"
+        "cused submodules."
+    )
+    cp_rep = analyze_text(cross_page_txt, ["Table"])
+    check("cross-page hyphen does not stitch onto next-page float caption",
+          cp_rep["fail"] == 0 and cp_rep["warn"] == 0 and cp_rep["items"][0]["caption"],
+          str(cp_rep))
 
 # ----------------------------------------------------------------------
 # refcheck end-to-end (network, optional)

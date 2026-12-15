@@ -56,7 +56,7 @@ class CrossrefClient:
         self.delay = delay
         self.timeout = timeout
         self.session = requests.Session()
-        ua = "paper-check/0.1.0 (https://github.com/zzzf1ame/paper-check)"
+        ua = "paper-check/0.2.0 (https://github.com/zzzf1ame/paper-check)"
         if mailto:
             ua += f" (mailto:{mailto})"
         self.session.headers["User-Agent"] = ua
