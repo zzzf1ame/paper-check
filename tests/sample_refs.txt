@@ -1,0 +1,14 @@
+# sample reference list for pcheck refcheck
+# one DOI per line; append a claimed title after " | " to also cross-check
+# the citation text against the title Crossref returns.
+#
+# expected outcome for this file:
+#   line 1  PASS  (real DOI, title matches)
+#   line 2  WARN  (real DOI, claimed title belongs to a different paper)
+#   line 3  FAIL  (fabricated DOI - the exact pattern caught before submission once)
+#   line 4  FAIL  (nonsense DOI)
+
+10.1038/nature14539 | Deep learning
+10.1038/nature14539 | Deep reinforcement learning for portfolio optimization
+10.1002/hep4.70412
+10.9999/not-a-real-journal.99999

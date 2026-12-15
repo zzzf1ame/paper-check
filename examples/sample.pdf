@@ -1,0 +1,40 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 692 >>
+stream
+BT /F1 11 Tf 72 760 Td (Table 1: Main results across five datasets.) Tj ET
+BT /F1 11 Tf 72 738 Td (As shown in Table 1, our method improves accuracy on three of them.) Tj ET
+BT /F1 11 Tf 72 716 Td (Table 2: Ablation study of each component.) Tj ET
+BT /F1 11 Tf 72 694 Td (The ablation in \(Ta-) Tj ET
+BT /F1 11 Tf 72 672 Td (ble 2\) removes one component at a time.) Tj ET
+BT /F1 11 Tf 72 650 Td (Figure 3: Model architecture overview.) Tj ET
+BT /F1 11 Tf 72 628 Td (Figure 1 shows the training curves for all baselines.) Tj ET
+BT /F1 11 Tf 72 606 Td (Algorithm 1: Training loop with early stopping.) Tj ET
+BT /F1 11 Tf 72 584 Td (Algorithm 1 terminates once the patience is exhausted.) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000000984 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+1054
+%%EOF
