@@ -60,6 +60,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_ref.add_argument(
         "--delay", type=float, default=0.5, help="seconds between requests"
     )
+    p_ref.add_argument(
+        "--strict",
+        action="store_true",
+        help="exit 1 on WARN (title mismatch / external registry) or NO_DOI as well as FAIL",
+    )
     p_ref.add_argument("--json", action="store_true", help="emit JSON report")
 
     # ---------------------------- floatcheck ----------------------------
@@ -103,6 +108,10 @@ def run_refcheck(args: argparse.Namespace) -> int:
     else:
         print_ref_report(report)
     if report["fail"]:
+        return 1
+    if report.get("error"):
+        return 2
+    if args.strict and (report["warn"] or report.get("no_doi")):
         return 1
     return 0
 

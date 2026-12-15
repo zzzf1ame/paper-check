@@ -7,23 +7,25 @@ finds only the caption, and the paper is bounced for "undefined reference".
 
 So for each float number this tool checks three independent things:
 
-1. **caption**  - a line starting with e.g. ``Table 2:`` exists.
-2. **callout**  - the number appears at least twice in the stitched text
-                  (once for the caption + at least one in-text reference).
-3. **searchable** - the exact string ``Table 2`` (one token, one whitespace
-                    run) occurs *within a single line* of the raw extracted
-                    text. That is what a reviewer's Ctrl+F actually sees.
+1. **caption**    - a caption line (e.g. ``Table 2:``, ``Fig. 2.``, or a
+                    standalone ``Table 2`` header) exists.
+2. **callout**    - the float is cited at least once outside its caption
+                    (supporting singular forms like ``Fig. 1``, subfigures
+                    like ``Figure 2a``, and plural/range references like
+                    ``Tables 1 and 2`` or ``Figures 1-3``).
+3. **searchable** - the float callout occurs intact *within a single line*
+                    of the raw extracted text. That is what a reviewer's
+                    Ctrl+F actually sees.
 
 Searchability is graded: same-line is fine, a complete word broken across a
 line break is a warning (some PDF viewers still find it), and a hyphenated
-break that only exists after stitching (``Ta-ble``) is a failure — that is
+break that only re-joins after stitching (``Ta-ble``) is a failure — that is
 the case publishers' scripts cannot see at all.
 """
 
-import json
 import re
 import sys
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Set
 
 try:
     from pypdf import PdfReader
@@ -32,13 +34,30 @@ except ImportError as exc:  # pragma: no cover
     raise SystemExit(2) from exc
 
 
-FLOAT_PATTERNS = {
-    "Table": re.compile(r"\bTable\s*(\d+)", re.I),
-    "Figure": re.compile(r"\bFig(?:ure|\.)?\s*(\d+)", re.I),
-    "Algorithm": re.compile(r"\bAlgorithm\s*(\d+)", re.I),
+KIND_SPEC: Dict[str, Dict[str, str]] = {
+    "Table": {
+        "singular": r"(?:Table|Tab\.)",
+        "plural": r"(?:Tables|Tabs\.)",
+    },
+    "Figure": {
+        "singular": r"(?:Figure|Fig\.?)",
+        "plural": r"(?:Figures|Figs\.?)",
+    },
+    "Algorithm": {
+        "singular": r"(?:Algorithm|Alg\.)",
+        "plural": r"(?:Algorithms|Algs\.)",
+    },
 }
 
-_HYPHEN_LINEBREAK = re.compile(r"(\w)-\s*\n\s*(\w)")
+# Match ASCII hyphen, soft hyphen (U+00AD), and Unicode hyphen (U+2010).
+_HYPHEN_LINEBREAK = re.compile(r"(\w)[-\u00ad\u2010]\s*\n\s*(\w)")
+
+_PLURAL_LIST_TAIL = (
+    r"((?:\d+[a-zA-Z]?(?:\s*(?:[-–—]|to)\s*\d+[a-zA-Z]?)?)"
+    r"(?:\s*(?:,\s*(?:and\s+)?|and\s+|&\s*)"
+    r"\d+[a-zA-Z]?(?:\s*(?:[-–—]|to)\s*\d+[a-zA-Z]?)?)*)"
+)
+_RANGE_ITEM_RE = re.compile(r"(\d+)[a-zA-Z]?(?:\s*(?:[-–—]|to)\s*(\d+)[a-zA-Z]?)?")
 
 
 def stitch_hyphens(text: str) -> str:
@@ -46,8 +65,43 @@ def stitch_hyphens(text: str) -> str:
     return _HYPHEN_LINEBREAK.sub(r"\1\2", text)
 
 
-def _kind_regex(kind: str) -> re.Pattern:
-    return FLOAT_PATTERNS[kind]
+def _expand_number_list(expr: str) -> List[int]:
+    """Expand a plural float list like ``'1, 2, and 4-6'`` -> ``[1, 2, 4, 5, 6]``."""
+    nums: List[int] = []
+    for m in _RANGE_ITEM_RE.finditer(expr):
+        start = int(m.group(1))
+        end_s = m.group(2)
+        if end_s is not None:
+            end = int(end_s)
+            if start <= end and (end - start) <= 20:
+                nums.extend(range(start, end + 1))
+            else:
+                nums.extend([start, end])
+        else:
+            nums.append(start)
+    return nums
+
+
+def _count_callouts(text: str, singular_pat: re.Pattern, plural_pat: re.Pattern) -> Dict[int, int]:
+    """Count singular and plural/range float mentions per float number."""
+    counts: Dict[int, int] = {}
+    for m in singular_pat.finditer(text):
+        n = int(m.group(1))
+        counts[n] = counts.get(n, 0) + 1
+    for m in plural_pat.finditer(text):
+        for n in _expand_number_list(m.group(1)):
+            counts[n] = counts.get(n, 0) + 1
+    return counts
+
+
+def _same_line_numbers(line: str, singular_line_pat: re.Pattern, plural_line_pat: re.Pattern) -> Set[int]:
+    """Return float numbers appearing intact within a single raw line."""
+    found: Set[int] = set()
+    for m in singular_line_pat.finditer(line):
+        found.add(int(m.group(1)))
+    for m in plural_line_pat.finditer(line):
+        found.update(_expand_number_list(m.group(1)))
+    return found
 
 
 def analyze_text(raw_text: str, kinds: List[str]) -> Dict[str, Any]:
@@ -61,54 +115,76 @@ def analyze_text(raw_text: str, kinds: List[str]) -> Dict[str, Any]:
     n_warn = 0
 
     for kind in kinds:
-        pat = _kind_regex(kind)
-        # A caption is a line *starting* with e.g. "Table 2:" or "Table 2."
-        # (delimiter required so body sentences like "Figure 1 shows ..." are
-        # not mistaken for captions).
-        caption_line_re = re.compile(rf"^{kind}\s*(\d+)\s*[:.](\s|$)", re.I)
-        caption_numbers = set()
+        spec = KIND_SPEC[kind]
+        singular = spec["singular"]
+        plural = spec["plural"]
+
+        # A caption is a line starting with e.g. "Table 2:", "Fig. 2.",
+        # "Table 2 —", or a standalone "Table 2" header line (delimiter
+        # required when text follows so body sentences like "Figure 1 shows ..."
+        # are not mistaken for captions).
+        caption_line_re = re.compile(
+            rf"^{singular}\s*(\d+)\s*(?:[:.\u2014\u2013\-|](?:\s|$)|$)", re.I
+        )
+        singular_any_re = re.compile(rf"\b{singular}\s*(\d+)(?!\d)", re.I)
+        plural_any_re = re.compile(rf"\b{plural}\s+{_PLURAL_LIST_TAIL}", re.I)
+        singular_same_line_re = re.compile(rf"\b{singular}[ \t]*(\d+)(?!\d)", re.I)
+        plural_same_line_re = re.compile(
+            rf"\b{plural}[ \t]+{_PLURAL_LIST_TAIL.replace(r'\s*', r'[ \t]*').replace(r'\s+', r'[ \t]+')}",
+            re.I,
+        )
+
+        caption_counts: Dict[int, int] = {}
+        stitched_body_lines: List[str] = []
         for ln in stitched_lines:
             m = caption_line_re.match(ln)
             if m:
-                caption_numbers.add(int(m.group(1)))
+                num = int(m.group(1))
+                caption_counts[num] = caption_counts.get(num, 0) + 1
+            else:
+                stitched_body_lines.append(ln)
 
-        hits: Dict[int, List[int]] = {}
-        for m in pat.finditer(stitched):
-            hits.setdefault(int(m.group(1)), []).append(m.start())
-        numbering[kind] = sorted(hits)
+        raw_body_lines: List[str] = [
+            ln for ln in raw_lines if not caption_line_re.match(ln)
+        ]
+        stitched_body_text = "\n".join(stitched_body_lines)
+        raw_body_text = "\n".join(raw_body_lines)
 
-        for n in sorted(hits):
-            caption_ok = n in caption_numbers
-            occurrences = len(hits[n])
-            callout_ok = occurrences >= 2
+        stitched_body_counts = _count_callouts(
+            stitched_body_text, singular_any_re, plural_any_re
+        )
+        raw_body_counts = _count_callouts(
+            raw_body_text, singular_any_re, plural_any_re
+        )
 
-            same_line_re = re.compile(rf"\b{kind}[ \t]*{n}\b", re.I)
-            # Body searchability: the exact "kind n" token must occur
-            # within a single raw line, OUTSIDE the caption itself (the
-            # caption is trivially searchable; what matters is the callout).
-            raw_caption_re = re.compile(rf"^{kind}\s*{n}\s*[:.](\s|$)", re.I)
-            searchable = any(
-                same_line_re.search(ln)
-                for ln in raw_lines
-                if not raw_caption_re.match(ln)
+        searchable_nums: Set[int] = set()
+        for ln in raw_body_lines:
+            searchable_nums.update(
+                _same_line_numbers(ln, singular_same_line_re, plural_same_line_re)
             )
-            cross_line_re = re.compile(rf"\b{kind}\s*\n\s*{n}\b", re.I)
-            # "Hyphen-broken" only makes sense when a body callout actually
-            # exists in the stitched text but no intact word survives in the
-            # raw text. Without the callout_ok guard, a float with *no*
-            # in-text reference at all would also be labelled as broken.
-            hyphen_broken = (
-                callout_ok
-                and not searchable
-                and not cross_line_re.search(raw_text)
-            )
+
+        all_nums = sorted(set(caption_counts) | set(stitched_body_counts))
+        numbering[kind] = all_nums
+
+        for n in all_nums:
+            caption_ok = n in caption_counts
+            body_count = stitched_body_counts.get(n, 0)
+            occurrences = caption_counts.get(n, 0) + body_count
+            callout_ok = body_count >= 1
+            searchable = n in searchable_nums
+            raw_intact_body = raw_body_counts.get(n, 0) > 0
+
+            # Hyphen-broken ONLY when body callouts exist in the stitched text
+            # but ZERO intact body callouts exist in the raw text (neither on
+            # a single line nor merely split across a newline).
+            hyphen_broken = callout_ok and not searchable and not raw_intact_body
 
             status = "PASS"
             detail_parts: List[str] = []
             if hyphen_broken:
                 status = "FAIL"
                 detail_parts.append(
-                    f"every '{kind} {n}' occurrence is broken across lines "
+                    f"every '{kind} {n}' body reference is broken across lines "
                     "(hyphenated); a full-text search for "
                     f"'{kind} {n}' will miss it"
                 )
@@ -124,7 +200,7 @@ def analyze_text(raw_text: str, kinds: List[str]) -> Dict[str, Any]:
                     f"only {occurrences} occurrence(s) - no in-text callout"
                 )
             if status == "PASS" and not searchable:
-                # complete word broken only across a line break
+                # complete word broken only across a line break (e.g. Table\n2)
                 status = "WARN"
             if status == "PASS":
                 detail_parts.append(f"{occurrences} occurrence(s), searchable")
@@ -145,6 +221,7 @@ def analyze_text(raw_text: str, kinds: List[str]) -> Dict[str, Any]:
                     "number": n,
                     "caption": caption_ok,
                     "callouts": occurrences,
+                    "body_callouts": body_count,
                     "searchable": searchable,
                     "hyphen_broken": hyphen_broken,
                     "status": status,
