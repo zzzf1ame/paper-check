@@ -15,12 +15,15 @@ submission incidents:
 
 `paper-check` automates both verifications from the command line.
 
-```
-pip install paper-check          # after publishing, or:
+```bash
 pip install git+https://github.com/zzzf1ame/paper-check
 ```
 
 Requires Python 3.9+, `requests`, `pypdf`.
+
+> **Agent skills companion** — [paper-check-skills](https://github.com/zzzf1ame/paper-check-skills)
+> teaches AI agents (Claude Code / Codex / Gemini CLI) *when* to run these
+> checks and how to handle the judgment calls. CLI + skills = the full gate.
 
 ---
 
