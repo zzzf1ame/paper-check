@@ -152,8 +152,11 @@ def analyze_text(raw_text: str, kinds: List[str]) -> Dict[str, Any]:
         singular_any_re = re.compile(rf"\b{singular}\s*{num_pat}(?!\d)", re.I)
         plural_any_re = re.compile(rf"\b{plural}\s+{_PLURAL_LIST_TAIL}", re.I)
         singular_same_line_re = re.compile(rf"\b{singular}[ \t]*{num_pat}(?!\d)", re.I)
+        plural_tail_same_line = (
+            _PLURAL_LIST_TAIL.replace(r"\s*", r"[ \t]*").replace(r"\s+", r"[ \t]+")
+        )
         plural_same_line_re = re.compile(
-            rf"\b{plural}[ \t]+{_PLURAL_LIST_TAIL.replace(r'\s*', r'[ \t]*').replace(r'\s+', r'[ \t]+')}",
+            rf"\b{plural}[ \t]+{plural_tail_same_line}",
             re.I,
         )
 
